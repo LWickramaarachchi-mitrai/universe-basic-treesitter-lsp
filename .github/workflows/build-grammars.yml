@@ -1,0 +1,53 @@
+name: Build grammar libraries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'grammar.js'
+      - 'src/**'
+  workflow_dispatch:   # allows manual trigger from GitHub UI
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            output: universe_basic.dll
+            artifact: windows
+
+          - os: macos-latest
+            output: universe_basic.dylib
+            artifact: macos
+
+          - os: ubuntu-latest
+            output: universe_basic.so
+            artifact: linux
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate parser (if src/ is outdated)
+        run: npx tree-sitter generate
+
+      - name: Build grammar library
+        run: npx tree-sitter build -o build/${{ matrix.output }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: grammar-${{ matrix.artifact }}
+          path: build/${{ matrix.output }}
+          retention-days: 90
