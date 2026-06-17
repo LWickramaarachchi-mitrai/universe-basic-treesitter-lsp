@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pick BASIC Visualizer</title>
+
+<!-- CodeMirror 5 -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/codemirror.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/theme/dracula.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.17/mode/clike/clike.min.js"></script>
+
+<!-- D3 v7 -->
+<script src="https://d3js.org/d3.v7.min.js"></script>
+
+<style>
+/* ── Reset & tokens ─────────────────────────────────────────────────────── */
+:root {
+  --bg:      #0d1117;
+  --bg2:     #161b22;
+  --bg3:     #21262d;
+  --border:  #30363d;
+  --text:    #c9d1d9;
+  --muted:   #8b949e;
+  --accent:  #58a6ff;
+
+  /* AST category colours */
+  --c-root:      #ffffff;
+  --c-comment:   #4d5566;
+  --c-stmtline:  #388bfd;
+  --c-label:     #f0883e;
+  --c-stmt:      #79c0ff;
+  --c-decl:      #d2a8ff;
+  --c-assign:    #56d364;
+  --c-io:        #3fb950;
+  --c-ctrl:      #e3b341;
+  --c-call:      #ff7b72;
+  --c-const:     #ffa657;
+  --c-end:       #f85149;
+  --c-directive: #bc8cff;
+  --c-expr:      #a5d6ff;
+  --c-array:     #7ee787;
+  --c-ident:     #c9d1d9;
+  --c-string:    #a5c261;
+  --c-number:    #79c0ff;
+  --c-error:     #ff4444;
+  --c-other:     #6e7681;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-size: 13px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+header {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+header h1 { font-size: 15px; color: var(--accent); font-weight: 600; }
+header p  { color: var(--muted); font-size: 11px; }
+
+/* ── Main layout ─────────────────────────────────────────────────────────── */
+#layout {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+
+/* ── Left panel ─────────────────────────────────────────────────────────── */
+#left-panel {
+  width: 38%;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.panel-header {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#editor-toolbar {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#editor-wrap {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Make CodeMirror fill the container */
+#editor-wrap .CodeMirror {
+  height: 100%;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 12px;
+  background: var(--bg);
+}
+#editor-wrap .CodeMirror-scroll { overflow-y: auto !important; }
+
+/* Line highlight when a graph node is hovered */
+.cm-jump-highlight {
+  background: rgba(88, 166, 255, 0.18) !important;
+  border-left: 3px solid #58a6ff;
+  box-sizing: border-box;
+}
+
+#status-bar {
+  background: var(--bg2);
+  border-top: 1px solid var(--border);
+  padding: 5px 10px;
+  font-size: 10px;
+  color: var(--muted);
+  min-height: 22px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#status-bar.has-errors { color: #f85149; }
+#status-bar.ok { color: #56d364; }
+
+/* ── Right panel ─────────────────────────────────────────────────────────── */
+#right-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ── Tab bar ─────────────────────────────────────────────────────────────── */
+#tab-bar {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.tab-btn {
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  color: var(--muted);
+  padding: 7px 16px;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+  font-size: 12px;
+  transition: all .15s;
+  margin-right: 4px;
+  margin-bottom: -1px;
+}
+.tab-btn.active {
+  background: var(--bg);
+  color: var(--text);
+  border-color: var(--accent);
+  border-bottom-color: var(--bg);
+}
+.tab-btn:hover:not(.active) { background: var(--bg); color: var(--text); }
+
+/* ── Visualization toolbar ───────────────────────────────────────────────── */
+#viz-toolbar {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+#viz-toolbar button {
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  padding: 3px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 11px;
+}
+#viz-toolbar button:hover { background: var(--bg); color: var(--text); }
+#viz-info { color: var(--muted); font-size: 11px; margin-left: auto; }
+
+/* ── SVG area ────────────────────────────────────────────────────────────── */
+#viz-area {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+  background: var(--bg);
+}
+
+svg.viz-svg {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  display: block;
+}
+svg.viz-svg:active { cursor: grabbing; }
+
+/* ── Tooltip ─────────────────────────────────────────────────────────────── */
+#tooltip {
+  position: fixed;
+  background: var(--bg2);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 11px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .12s;
+  max-width: 300px;
+  z-index: 9999;
+  line-height: 1.6;
+}
+#tooltip .tt-title { color: var(--accent); font-weight: 600; font-family: monospace; }
+#tooltip .tt-sub   { color: #e3b341; font-size: 10px; }
+#tooltip .tt-pos   { color: var(--muted); font-size: 10px; }
+#tooltip .tt-src   { color: #a5c261; font-family: monospace; font-size: 10px;
+                     margin-top: 3px; word-break: break-all; }
+
+/* ── Buttons / controls ──────────────────────────────────────────────────── */
+.btn-primary {
+  background: #1f6feb;
+  border: 1px solid #388bfd;
+  color: #fff;
+  padding: 4px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+.btn-primary:hover { background: #388bfd; }
+
+.btn-secondary {
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.btn-secondary:hover { background: var(--bg); color: var(--text); }
+
+.label-auto {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.label-auto input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+
+/* ── ASG legend ──────────────────────────────────────────────────────────── */
+#asg-legend {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  background: rgba(22, 27, 34, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 10px;
+  color: var(--muted);
+  pointer-events: none;
+  line-height: 1.8;
+  display: none;
+}
+#asg-legend .leg-section { color: var(--muted); font-size: 9px; font-weight: 600;
+                           text-transform: uppercase; margin-top: 4px; }
+#asg-legend .leg-item { display: flex; align-items: center; gap: 5px; }
+#asg-legend .leg-dot  { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+#asg-legend .leg-dash { width: 16px; height: 2px; flex-shrink: 0; border-radius: 1px; }
+
+/* ── Empty/loading state ─────────────────────────────────────────────────── */
+#empty-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* ── Scrollbar ───────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--bg2); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Pick BASIC Visualizer</h1>
+    <p>AST &amp; Semantic Graph explorer &nbsp;&bull;&nbsp; tree-sitter powered</p>
+  </div>
+</header>
+
+<div id="layout">
+
+  <!-- ── Left panel ──────────────────────────────────────────────────────── -->
+  <div id="left-panel">
+    <div class="panel-header">Source Editor</div>
+    <div id="editor-toolbar">
+      <button class="btn-primary" id="btn-parse">&#9654; Parse</button>
+      <button class="btn-secondary" id="btn-clear">Clear</button>
+      <label class="label-auto">
+        <input type="checkbox" id="chk-auto" checked> Auto
+      </label>
+    </div>
+    <div id="editor-wrap">
+      <textarea id="editor"></textarea>
+    </div>
+    <div id="status-bar">Ready</div>
+  </div>
+
+  <!-- ── Right panel ─────────────────────────────────────────────────────── -->
+  <div id="right-panel">
+    <div id="tab-bar">
+      <button class="tab-btn active" id="tab-ast" onclick="switchTab('ast')">AST &mdash; Syntax Tree</button>
+      <button class="tab-btn"        id="tab-asg" onclick="switchTab('asg')">ASG &mdash; Semantic Graph</button>
+    </div>
+
+    <div id="viz-toolbar">
+      <!-- AST toolbar (shown when ast tab active) -->
+      <span id="ast-tools" style="display:flex;align-items:center;gap:8px;">
+        <button onclick="astExpandDepth()">Expand +1</button>
+        <button onclick="astExpandAll()">Expand All</button>
+        <button onclick="astCollapseAll()">Collapse All</button>
+        <button onclick="astResetView()">Reset View</button>
+      </span>
+      <!-- ASG toolbar (hidden initially) -->
+      <span id="asg-tools" style="display:none;align-items:center;gap:8px;">
+        <button onclick="asgResetView()">Reset View</button>
+        <button onclick="asgPinAll()">Pin All</button>
+        <button onclick="asgShake()">Shake</button>
+      </span>
+      <span id="viz-info"></span>
+    </div>
+
+    <div id="viz-area">
+      <svg class="viz-svg" id="ast-svg"></svg>
+      <svg class="viz-svg" id="asg-svg" style="display:none;"></svg>
+      <div id="asg-legend"></div>
+      <div id="empty-msg">Press Parse to visualize</div>
+    </div>
+  </div>
+
+</div>
+
+<div id="tooltip"></div>
+
+<script>
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Constants & colour maps
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+const CAT_COLOR = {
+  root:      "#ffffff",
+  comment:   "#4d5566",
+  stmtline:  "#388bfd",
+  label:     "#f0883e",
+  stmt:      "#79c0ff",
+  decl:      "#d2a8ff",
+  assign:    "#56d364",
+  io:        "#3fb950",
+  ctrl:      "#e3b341",
+  call:      "#ff7b72",
+  const:     "#ffa657",
+  end:       "#f85149",
+  directive: "#bc8cff",
+  expr:      "#a5d6ff",
+  array:     "#7ee787",
+  ident:     "#c9d1d9",
+  string:    "#a5c261",
+  number:    "#79c0ff",
+  error:     "#ff4444",
+  other:     "#6e7681",
+};
+
+const NODE_COLOR = {
+  program:  "#d2a8ff",
+  function: "#ff7b72",
+  variable: "#58a6ff",
+  constant: "#ffa657",
+  array:    "#7ee787",
+  label:    "#f0883e",
+  error:    "#f85149",
+  other:    "#8b949e",
+};
+
+const EDGE_COLOR = {
+  call:     "#ff7b72",
+  goto:     "#e3b341",
+  gosub:    "#ffa657",
+  dataflow: "#58a6ff",
+};
+
+function catColor(cat)  { return CAT_COLOR[cat]  || CAT_COLOR.other; }
+function nodeColor(kind){ return NODE_COLOR[kind] || NODE_COLOR.other; }
+function edgeColor(type){ return EDGE_COLOR[type] || "#666"; }
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Default code
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+const DEFAULT_CODE = `PROGRAM HELLO.WORLD
+*
+NAME = "Alice"
+AGE = 30
+*
+GREETING = "Hello, " : NAME
+CRT GREETING
+*
+IF AGE >= 18 THEN
+   CRT "Adult"
+END ELSE
+   CRT "Minor"
+END
+*
+FOR I = 1 TO 3
+   PRINT I
+NEXT I
+*
+GOSUB 100
+GOTO DONE
+100:
+   CRT "In subroutine"
+   RETURN
+DONE:
+STOP
+END`;
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CodeMirror setup
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+const cm = CodeMirror.fromTextArea(document.getElementById("editor"), {
+  theme:        "dracula",
+  lineNumbers:  true,
+  indentUnit:   3,
+  tabSize:      3,
+  lineWrapping: false,
+  autofocus:    true,
+});
+
+cm.setValue(DEFAULT_CODE);
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// State
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+let activeTab    = "ast";
+let astInstance  = null;  // { root, update, svg, zoom, zoomG }
+let asgInstance  = null;  // { simulation, svg, zoom }
+let parseDebounce = null;
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Tab switching
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.getElementById("tab-ast").classList.toggle("active", tab === "ast");
+  document.getElementById("tab-asg").classList.toggle("active", tab === "asg");
+  document.getElementById("ast-svg").style.display = tab === "ast" ? "block" : "none";
+  document.getElementById("asg-svg").style.display = tab === "asg" ? "block" : "none";
+  document.getElementById("asg-legend").style.display = tab === "asg" ? "block" : "none";
+  document.getElementById("ast-tools").style.display = tab === "ast" ? "flex" : "none";
+  document.getElementById("asg-tools").style.display = tab === "asg" ? "flex" : "none";
+  updateVizInfo();
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Parse / API calls
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+function setStatus(msg, cls) {
+  const bar = document.getElementById("status-bar");
+  bar.textContent = msg;
+  bar.className = cls || "";
+}
+
+async function doParse() {
+  const code = cm.getValue();
+  setStatus("Parsing...");
+
+  let astData = null, asgData = null;
+
+  try {
+    const [rAst, rAsg] = await Promise.all([
+      fetch("/api/ast", { method:"POST", headers:{"Content-Type":"application/json"},
+                          body: JSON.stringify({code}) }),
+      fetch("/api/asg", { method:"POST", headers:{"Content-Type":"application/json"},
+                          body: JSON.stringify({code}) }),
+    ]);
+    if (!rAst.ok || !rAsg.ok) throw new Error("Server error");
+    astData = await rAst.json();
+    asgData = await rAsg.json();
+  } catch (e) {
+    setStatus("Error: " + e.message, "has-errors");
+    return;
+  }
+
+  // Update status bar with errors
+  const errs = asgData.errors || [];
+  if (errs.length > 0) {
+    setStatus(`${errs.length} parse error${errs.length>1?"s":""}: ` +
+              errs.slice(0,3).map(e=>`L${e.line} ${e.message}`).join(" | "),
+              "has-errors");
+  } else {
+    setStatus("OK — no parse errors", "ok");
+  }
+
+  document.getElementById("empty-msg").style.display = "none";
+
+  renderAST(astData.tree);
+  renderASG(asgData);
+  updateVizInfo();
+}
+
+function updateVizInfo() {
+  const el = document.getElementById("viz-info");
+  if (activeTab === "ast") {
+    if (!astInstance) { el.textContent = ""; return; }
+    const visible = astInstance.root.descendants().length;
+    el.textContent = `${visible} nodes visible`;
+  } else {
+    if (!asgInstance) { el.textContent = ""; return; }
+    el.textContent = `${asgInstance.nodeCount} nodes · ${asgInstance.edgeCount} edges`;
+  }
+}
+
+// Button wiring
+document.getElementById("btn-parse").addEventListener("click", doParse);
+document.getElementById("btn-clear").addEventListener("click", () => {
+  cm.setValue("");
+  cm.focus();
+});
+
+cm.on("change", () => {
+  if (!document.getElementById("chk-auto").checked) return;
+  clearTimeout(parseDebounce);
+  parseDebounce = setTimeout(doParse, 700);
+});
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Tooltip helpers
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+const tt = document.getElementById("tooltip");
+
+function showTip(ev, html) {
+  tt.innerHTML = html;
+  tt.style.opacity = "1";
+  moveTip(ev);
+}
+function moveTip(ev) {
+  const x = ev.clientX + 16, y = ev.clientY - 10;
+  tt.style.left = Math.min(x, window.innerWidth  - 320) + "px";
+  tt.style.top  = Math.min(y, window.innerHeight - 120) + "px";
+}
+function hideTip() { tt.style.opacity = "0"; }
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Editor line jump + highlight
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+let _hlHandle = null;   // current highlighted line handle
+
+function jumpToLine(lineNum) {
+  // lineNum is 1-based from the parser
+  if (!lineNum || lineNum < 1) return;
+  const line = lineNum - 1;           // CodeMirror uses 0-based lines
+  const lastLine = cm.lastLine();
+  if (line > lastLine) return;
+
+  // Remove previous highlight
+  if (_hlHandle !== null) {
+    cm.removeLineClass(_hlHandle, "background", "cm-jump-highlight");
+    _hlHandle = null;
+  }
+
+  // Add highlight to the new line
+  _hlHandle = cm.addLineClass(line, "background", "cm-jump-highlight");
+
+  // Scroll the line into view, centred with a margin
+  cm.scrollIntoView({ line: line, ch: 0 }, 80);
+}
+
+function clearJumpHighlight() {
+  if (_hlHandle !== null) {
+    cm.removeLineClass(_hlHandle, "background", "cm-jump-highlight");
+    _hlHandle = null;
+  }
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// AST renderer
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+function renderAST(treeData) {
+  const svgEl = document.getElementById("ast-svg");
+
+  // Clear previous
+  d3.select(svgEl).selectAll("*").remove();
+
+  const W = svgEl.clientWidth  || svgEl.parentElement.clientWidth  || 800;
+  const H = svgEl.clientHeight || svgEl.parentElement.clientHeight || 600;
+
+  const svg   = d3.select(svgEl).attr("width", W).attr("height", H);
+  const zoomG = svg.append("g");
+
+  const zoom = d3.zoom().scaleExtent([0.02, 6])
+    .on("zoom", ev => zoomG.attr("transform", ev.transform));
+  svg.call(zoom);
+
+  // Convert {n,c,l,t,kids} to d3 hierarchy
+  function toHier(d) {
+    const h = { n:d.n, c:d.c, l:d.l, t:d.t||"" };
+    if (d.kids && d.kids.length) h.children = d.kids.map(toHier);
+    return h;
+  }
+
+  const root = d3.hierarchy(toHier(treeData), d => d.children);
+
+  // Collapse nodes deeper than depth 1
+  root.each(d => {
+    if (d.depth > 1 && d.children) {
+      d._children = d.children;
+      d.children  = null;
+    }
+  });
+
+  // nodeSize([rowSpacing, colSpacing]):
+  //   row 46px  — leaf nodes have ~42px of label real-estate (type above + text below)
+  //               so 30px was always too tight; 46 gives a comfortable gap.
+  // separation: siblings share the tightest packing (×1), nodes from
+  //   different parents get ×1.5 so subtree boundaries stay readable.
+  const treeLayout = d3.tree()
+    .nodeSize([46, 200])
+    .separation((a, b) => a.parent === b.parent ? 1 : 1.5);
+
+  const linkGen = d3.linkHorizontal().x(d => d.y).y(d => d.x);
+
+  let uid = 0;
+  function uid_for(d) {
+    if (!d.data._uid) d.data._uid = ++uid;
+    return d.data._uid;
+  }
+
+  function countHidden(d) {
+    let n = 0;
+    function w(x) { n++; (x._children||[]).forEach(w); }
+    (d._children||[]).forEach(w);
+    return n;
+  }
+
+  function toggle(d) {
+    if (d.children) { d._children = d.children; d.children = null; }
+    else if (d._children) { d.children = d._children; d._children = null; }
+    update(d);
+  }
+
+  function update(source) {
+    treeLayout(root);
+    const nodes = root.descendants();
+    const links = root.links();
+
+    // Links
+    const link = zoomG.selectAll(".ast-link")
+      .data(links, d => uid_for(d.target));
+
+    const linkEnter = link.enter()
+      .insert("path", ".ast-node")
+      .attr("class", "ast-link")
+      .attr("fill", "none")
+      .attr("stroke", "#30363d")
+      .attr("stroke-width", 1.5)
+      .attr("stroke-opacity", 0.7)
+      .attr("d", () => {
+        const o = { x: source.x0 ?? 0, y: source.y0 ?? 0 };
+        return linkGen({ source: o, target: o });
+      });
+
+    linkEnter.merge(link)
+      .transition().duration(220)
+      .attr("d", linkGen);
+
+    link.exit()
+      .transition().duration(180)
+      .attr("d", () => {
+        const o = { x: source.x, y: source.y };
+        return linkGen({ source: o, target: o });
+      })
+      .remove();
+
+    // Nodes
+    const node = zoomG.selectAll(".ast-node")
+      .data(nodes, d => uid_for(d));
+
+    const nEnter = node.enter()
+      .append("g")
+      .attr("class", "ast-node")
+      .attr("transform", () => `translate(${source.y0??0},${source.x0??0})`)
+      .style("cursor", d => (d.children || d._children) ? "pointer" : "default")
+      .on("click", (ev, d) => { ev.stopPropagation(); toggle(d); updateVizInfo(); })
+      .on("mouseover", (ev, d) => {
+        const col = catColor(d.data.c);
+        showTip(ev,
+          `<div class="tt-title" style="color:${col}">${d.data.n}</div>` +
+          `<div class="tt-sub">${d.data.c}</div>` +
+          `<div class="tt-pos">Line ${d.data.l}</div>` +
+          (d.data.t ? `<div class="tt-src">"${d.data.t}"</div>` : "") +
+          (d._children ? `<div style="color:var(--muted);font-size:10px;margin-top:3px">${countHidden(d)} nodes hidden</div>` : "")
+        );
+        jumpToLine(d.data.l);
+      })
+      .on("mousemove", moveTip)
+      .on("mouseout",  () => { hideTip(); clearJumpHighlight(); });
+
+    // Draw shapes
+    nEnter.each(function(d) {
+      const g   = d3.select(this);
+      const col = catColor(d.data.c);
+      const isLeaf = !d.children && !d._children;
+
+      if (isLeaf) {
+        g.append("circle")
+          .attr("r", 5)
+          .attr("fill", col)
+          .attr("stroke", d3.color(col) ? d3.color(col).darker(1) : "#000")
+          .attr("stroke-width", 1.5);
+
+        // node type above
+        g.append("text")
+          .attr("class", "ast-label")
+          .attr("dy", -9)
+          .attr("x", 0)
+          .attr("text-anchor", "middle")
+          .attr("fill", col)
+          .attr("font-size", "9px")
+          .attr("font-family", "Cascadia Code, Fira Code, monospace")
+          .text(d.data.n.length > 20 ? d.data.n.slice(0,18)+"..." : d.data.n);
+
+        // source text below
+        if (d.data.t) {
+          const short = d.data.t.length > 24 ? d.data.t.slice(0,22)+"..." : d.data.t;
+          g.append("text")
+            .attr("dy", 16)
+            .attr("x", 0)
+            .attr("text-anchor", "middle")
+            .attr("fill", "#6e7681")
+            .attr("font-size", "9px")
+            .attr("font-family", "Cascadia Code, Fira Code, monospace")
+            .text(`"${short}"`);
+        }
+      } else {
+        // Rounded rect for branch
+        const bw = 150, bh = 22;
+        const darker = d3.color(col) ? d3.color(col).darker(2.5) : "#111";
+        g.append("rect")
+          .attr("class", "ast-rect")
+          .attr("x", -bw/2).attr("y", -bh/2)
+          .attr("width", bw).attr("height", bh)
+          .attr("rx", 5).attr("ry", 5)
+          .attr("fill", darker)
+          .attr("stroke", col)
+          .attr("stroke-opacity", 0.8)
+          .attr("stroke-width", 1.5);
+
+        // Collapse indicator "+"
+        g.append("text")
+          .attr("class", "ast-collapse-dot")
+          .attr("x", 65).attr("y", 5)
+          .attr("text-anchor", "middle")
+          .attr("fill", col)
+          .attr("font-size", "13px")
+          .attr("font-weight", "700")
+          .attr("font-family", "system-ui, sans-serif")
+          .text(d._children ? "+" : "");
+
+        // node type label
+        const label = d.data.n.length > 22 ? d.data.n.slice(0,20)+"..." : d.data.n;
+        g.append("text")
+          .attr("class", "ast-label")
+          .attr("dy", "0.35em")
+          .attr("x", 0)
+          .attr("text-anchor", "middle")
+          .attr("fill", col)
+          .attr("font-size", "10px")
+          .attr("font-family", "Cascadia Code, Fira Code, monospace")
+          .text(label);
+      }
+    });
+
+    const nMerge = nEnter.merge(node);
+    nMerge.transition().duration(220)
+      .attr("transform", d => `translate(${d.y},${d.x})`);
+
+    // Update collapse dot
+    nMerge.select(".ast-collapse-dot")
+      .text(d => d._children ? "+" : (d.children ? "" : ""));
+
+    node.exit()
+      .transition().duration(180)
+      .attr("transform", () => `translate(${source.y},${source.x})`)
+      .style("opacity", 0)
+      .remove();
+
+    nodes.forEach(d => { d.x0 = d.x; d.y0 = d.y; });
+  }
+
+  // Initial render
+  update(root);
+
+  // Auto-fit after first draw
+  setTimeout(() => {
+    const b = zoomG.node().getBBox();
+    if (!b.width) return;
+    const pad = 40;
+    const scale = Math.min((W - pad*2) / b.width, (H - pad*2) / b.height, 1.2);
+    const tx = -b.x * scale + pad;
+    const ty = -b.y * scale + (H - b.height * scale) / 2;
+    svg.call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+  }, 300);
+
+  astInstance = { root, update, svg, zoom, zoomG, nodeCount: root.descendants().length };
+  updateVizInfo();
+}
+
+// ── AST toolbar actions ───────────────────────────────────────────────────
+
+function astExpandDepth() {
+  if (!astInstance) return;
+  const { root, update } = astInstance;
+  const maxVis = d3.max(root.descendants(), d => d.depth);
+  root.each(d => {
+    if (d._children && d.depth <= maxVis) {
+      d.children  = d._children;
+      d._children = null;
+    }
+  });
+  update(root);
+  updateVizInfo();
+}
+
+function astExpandAll() {
+  if (!astInstance) return;
+  const { root, update } = astInstance;
+  root.each(d => {
+    if (d._children) { d.children = d._children; d._children = null; }
+  });
+  update(root);
+  updateVizInfo();
+}
+
+function astCollapseAll() {
+  if (!astInstance) return;
+  const { root, update } = astInstance;
+  root.each(d => {
+    if (d.depth > 0 && d.children) { d._children = d.children; d.children = null; }
+  });
+  update(root);
+  updateVizInfo();
+}
+
+function astResetView() {
+  if (!astInstance) return;
+  const { svg, zoom, zoomG } = astInstance;
+  const b = zoomG.node().getBBox();
+  if (!b.width) return;
+  const W = svg.node().clientWidth, H = svg.node().clientHeight;
+  const pad = 40;
+  const scale = Math.min((W - pad*2) / b.width, (H - pad*2) / b.height, 1.2);
+  const tx = -b.x * scale + pad;
+  const ty = -b.y * scale + (H - b.height * scale) / 2;
+  svg.transition().duration(380)
+    .call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ASG renderer
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+function renderASG(asgData) {
+  const svgEl = document.getElementById("asg-svg");
+  d3.select(svgEl).selectAll("*").remove();
+
+  const nodes = asgData.nodes.map(d => ({ ...d }));
+  const edges = asgData.edges.map(d => ({ ...d }));
+
+  if (nodes.length === 0) {
+    asgInstance = { nodeCount: 0, edgeCount: 0 };
+    buildAsgLegend(edges);
+    return;
+  }
+
+  const W = svgEl.clientWidth  || svgEl.parentElement.clientWidth  || 800;
+  const H = svgEl.clientHeight || svgEl.parentElement.clientHeight || 600;
+
+  const svg   = d3.select(svgEl).attr("width", W).attr("height", H);
+  const zoomG = svg.append("g");
+
+  const zoom = d3.zoom().scaleExtent([0.05, 6])
+    .on("zoom", ev => zoomG.attr("transform", ev.transform));
+  svg.call(zoom);
+
+  // Build id -> node index map
+  const nodeById = {};
+  nodes.forEach((n, i) => { nodeById[n.id] = i; });
+
+  // Resolve string source/target to node objects for d3 forceLink
+  const validEdges = edges.filter(e => nodeById[e.source] !== undefined && nodeById[e.target] !== undefined);
+  const linkData   = validEdges.map(e => ({
+    source: nodeById[e.source],
+    target: nodeById[e.target],
+    type:   e.type,
+    line:   e.line,
+    _src:   e.source,
+    _tgt:   e.target,
+  }));
+
+  // ── Arrow marker defs ───────────────────────────────────────────────────
+  const defs = svg.append("defs");
+  Object.entries(EDGE_COLOR).forEach(([type, color]) => {
+    defs.append("marker")
+      .attr("id", `arrow-${type}`)
+      .attr("viewBox", "0 -5 10 10")
+      .attr("refX",  18)
+      .attr("refY",  0)
+      .attr("markerWidth",  6)
+      .attr("markerHeight", 6)
+      .attr("orient", "auto")
+      .append("path")
+        .attr("d", "M0,-5L10,0L0,5")
+        .attr("fill", color);
+  });
+
+  // ── Simulation ───────────────────────────────────────────────────────────
+  const simulation = d3.forceSimulation(nodes)
+    .force("link",    d3.forceLink(linkData).id((_, i) => i).distance(120))
+    .force("charge",  d3.forceManyBody().strength(-400))
+    .force("center",  d3.forceCenter(W / 2, H / 2))
+    .force("collide", d3.forceCollide(45));
+
+  // ── Draw links ───────────────────────────────────────────────────────────
+  const link = zoomG.append("g")
+    .attr("class", "asg-links")
+    .selectAll("path")
+    .data(linkData)
+    .enter().append("path")
+      .attr("fill", "none")
+      .attr("stroke",         d => edgeColor(d.type))
+      .attr("stroke-width",   1.8)
+      .attr("stroke-opacity", 0.7)
+      .attr("marker-end",     d => `url(#arrow-${d.type})`)
+      .on("mouseover", (ev, d) => {
+        showTip(ev,
+          `<div class="tt-title" style="color:${edgeColor(d.type)}">${d.type}</div>` +
+          `<div class="tt-pos">${d._src} &rarr; ${d._tgt}</div>` +
+          `<div class="tt-pos">Line ${d.line}</div>`
+        );
+      })
+      .on("mousemove", moveTip)
+      .on("mouseout",  hideTip);
+
+  // ── Draw nodes ───────────────────────────────────────────────────────────
+  const nodeG = zoomG.append("g")
+    .attr("class", "asg-nodes")
+    .selectAll("g")
+    .data(nodes)
+    .enter().append("g")
+      .attr("class", "asg-node")
+      .call(d3.drag()
+        .on("start", (ev, d) => {
+          if (!ev.active) simulation.alphaTarget(0.3).restart();
+          d.fx = d.x; d.fy = d.y;
+        })
+        .on("drag",  (ev, d) => { d.fx = ev.x; d.fy = ev.y; })
+        .on("end",   (ev, d) => {
+          if (!ev.active) simulation.alphaTarget(0);
+          // keep pinned until clicked to unpin
+        })
+      )
+      .on("click", (ev, d) => {
+        ev.stopPropagation();
+        if (d.fx !== null && d.fx !== undefined) {
+          // unpin
+          d.fx = null; d.fy = null;
+          d3.select(ev.currentTarget).select("circle")
+            .attr("stroke-dasharray", null);
+        } else {
+          // pin
+          d.fx = d.x; d.fy = d.y;
+          d3.select(ev.currentTarget).select("circle")
+            .attr("stroke-dasharray", "4,2");
+        }
+        simulation.alpha(0.1).restart();
+      })
+      .on("mouseover", (ev, d) => {
+        showTip(ev,
+          `<div class="tt-title" style="color:${nodeColor(d.kind)}">${d.id}</div>` +
+          `<div class="tt-sub">${d.kind}</div>` +
+          `<div class="tt-pos">Line ${d.line || "?"}</div>` +
+          `<div class="tt-pos">Defs: ${d.defs.length} · Uses: ${d.uses.length}</div>`
+        );
+        jumpToLine(d.line);
+      })
+      .on("mousemove", moveTip)
+      .on("mouseout",  () => { hideTip(); clearJumpHighlight(); });
+
+  nodeG.each(function(d) {
+    const g   = d3.select(this);
+    const col = nodeColor(d.kind);
+    const lighter = d3.color(col) ? d3.color(col).brighter(0.7).toString() : col;
+
+    g.append("circle")
+      .attr("r", 22)
+      .attr("fill",         col)
+      .attr("fill-opacity", 0.25)
+      .attr("stroke",       lighter)
+      .attr("stroke-width", 2);
+
+    // Truncated label
+    const lbl = (d.label || d.id).length > 10
+      ? (d.label || d.id).slice(0, 9) + "..."
+      : (d.label || d.id);
+
+    g.append("text")
+      .attr("dy",          "0.35em")
+      .attr("text-anchor", "middle")
+      .attr("fill",        col)
+      .attr("font-size",   "10px")
+      .attr("font-weight", "600")
+      .attr("font-family", "Cascadia Code, Fira Code, monospace")
+      .attr("pointer-events", "none")
+      .text(lbl);
+
+    if (d.line) {
+      g.append("text")
+        .attr("dy",          26)
+        .attr("text-anchor", "middle")
+        .attr("fill",        "#6e7681")
+        .attr("font-size",   "9px")
+        .attr("font-family", "system-ui, sans-serif")
+        .attr("pointer-events", "none")
+        .text(`L${d.line}`);
+    }
+  });
+
+  // ── Tick ─────────────────────────────────────────────────────────────────
+  function arcPath(d) {
+    const sx = d.source.x, sy = d.source.y;
+    const tx = d.target.x, ty = d.target.y;
+    // self-loop
+    if (sx === tx && sy === ty) {
+      const r = 30;
+      return `M${sx},${sy} C${sx+r*2},${sy-r*2} ${sx+r*2},${sy+r*2} ${sx},${sy}`;
+    }
+    const dx = tx - sx, dy = ty - sy;
+    const dr = Math.sqrt(dx*dx + dy*dy) * 1.6;
+    return `M${sx},${sy} A${dr},${dr} 0 0,1 ${tx},${ty}`;
+  }
+
+  simulation.on("tick", () => {
+    link.attr("d", arcPath);
+    nodeG.attr("transform", d => `translate(${d.x},${d.y})`);
+  });
+
+  // Auto-fit after simulation settles
+  setTimeout(() => {
+    simulation.stop();
+    const b = zoomG.node().getBBox();
+    if (!b || !b.width) return;
+    const pad = 60;
+    const scale = Math.min((W - pad*2) / b.width, (H - pad*2) / b.height, 1.0);
+    const tx = -b.x * scale + pad;
+    const ty = -b.y * scale + (H - b.height * scale) / 2;
+    svg.call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+  }, 1500);
+
+  asgInstance = {
+    simulation, svg, zoom, zoomG,
+    nodeData: nodes, linkData,
+    nodeCount: nodes.length,
+    edgeCount: validEdges.length,
+  };
+
+  buildAsgLegend(validEdges);
+  updateVizInfo();
+}
+
+function buildAsgLegend(edges) {
+  const el = document.getElementById("asg-legend");
+  const edgeTypes = [...new Set(edges.map(e => e.type))];
+
+  let html = '<div class="leg-section">Node kinds</div>';
+  Object.entries(NODE_COLOR).forEach(([kind, col]) => {
+    html += `<div class="leg-item"><span class="leg-dot" style="background:${col}"></span>${kind}</div>`;
+  });
+  if (edgeTypes.length) {
+    html += '<div class="leg-section" style="margin-top:6px;">Edge types</div>';
+    edgeTypes.forEach(type => {
+      const col = edgeColor(type);
+      html += `<div class="leg-item"><span class="leg-dash" style="background:${col}"></span>${type}</div>`;
+    });
+  }
+  el.innerHTML = html;
+}
+
+// ── ASG toolbar actions ───────────────────────────────────────────────────
+
+function asgResetView() {
+  if (!asgInstance || !asgInstance.svg) return;
+  const { svg, zoom, zoomG } = asgInstance;
+  const b = zoomG.node().getBBox();
+  if (!b || !b.width) return;
+  const W = svg.node().clientWidth, H = svg.node().clientHeight;
+  const pad = 60;
+  const scale = Math.min((W - pad*2) / b.width, (H - pad*2) / b.height, 1.0);
+  const tx = -b.x * scale + pad;
+  const ty = -b.y * scale + (H - b.height * scale) / 2;
+  svg.transition().duration(400)
+    .call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+}
+
+function asgPinAll() {
+  if (!asgInstance || !asgInstance.nodeData) return;
+  asgInstance.nodeData.forEach(d => { d.fx = d.x; d.fy = d.y; });
+  d3.select("#asg-svg").selectAll(".asg-node circle")
+    .attr("stroke-dasharray", "4,2");
+}
+
+function asgShake() {
+  if (!asgInstance || !asgInstance.simulation) return;
+  asgInstance.nodeData.forEach(d => { d.fx = null; d.fy = null; });
+  d3.select("#asg-svg").selectAll(".asg-node circle")
+    .attr("stroke-dasharray", null);
+  asgInstance.simulation.alpha(0.5).restart();
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Initial parse on load
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+window.addEventListener("load", () => {
+  // slight delay to let CodeMirror fully render
+  setTimeout(doParse, 200);
+});
+
+// Handle window resize: re-fit views
+window.addEventListener("resize", () => {
+  if (astInstance) {
+    const svgEl = document.getElementById("ast-svg");
+    const W = svgEl.clientWidth, H = svgEl.clientHeight;
+    astInstance.svg.attr("width", W).attr("height", H);
+  }
+  if (asgInstance && asgInstance.svg) {
+    const svgEl = document.getElementById("asg-svg");
+    const W = svgEl.clientWidth, H = svgEl.clientHeight;
+    asgInstance.svg.attr("width", W).attr("height", H);
+    if (asgInstance.simulation) {
+      asgInstance.simulation.force("center", d3.forceCenter(W/2, H/2));
+      asgInstance.simulation.alpha(0.1).restart();
+    }
+  }
+});
+</script>
+</body>
+</html>

@@ -20,6 +20,15 @@ class UniverseBasicLanguageServer(LanguageServer):
         super().__init__("universe-basic-lsp", "0.1.0")
         self._parser = create_parser()
         self._trees: dict[str, AnalysisResult] = {}
+        
+        # Phase 2: connect to Neo4j graph (graceful — LSP still works without it)
+        try:
+            from .graph_store import GraphStore
+            self._graph = GraphStore()
+            logger.info("Neo4j graph connected")
+        except Exception as e:
+            self._graph = None
+            logger.warning("Neo4j not available, cross-file features disabled: %s", e)
 
     def parse_document(self, doc: TextDocument) -> AnalysisResult:
         source = doc.source.encode("utf-8")
@@ -101,7 +110,9 @@ def document_symbol(
 def definition(
     ls: UniverseBasicLanguageServer, params: types.DefinitionParams
 ) -> list[types.Location] | None:
-    doc = ls.workspace.get_text_document(params.text_document.uri)
+    import pathlib
+
+    doc    = ls.workspace.get_text_document(params.text_document.uri)
     result = ls.get_analysis(params.text_document.uri)
     if not result:
         result = ls.parse_document(doc)
@@ -110,14 +121,32 @@ def definition(
     if not word:
         return None
 
+    # ── Phase 1: look in the current file first (fast, no DB) ────────────────
     defs = result.definitions.get(word.upper(), [])
-    if not defs:
-        return None
+    if defs:
+        return [
+            types.Location(uri=params.text_document.uri, range=d.range)
+            for d in defs
+        ]
 
-    return [
-        types.Location(uri=params.text_document.uri, range=d.range)
-        for d in defs
-    ]
+    # ── Phase 2: query Neo4j for cross-file definition ────────────────────────
+    if ls._graph:
+        location = ls._graph.find_definition(word.upper())
+        if location and location.get("file_path"):
+            # Convert relative file path → file URI the editor understands
+            workspace_root = _get_workspace_root(ls, params.text_document.uri)
+            abs_path = pathlib.Path(workspace_root) / location["file_path"]
+            file_uri = abs_path.as_uri()
+            line     = location["start_line"]
+            return [types.Location(
+                uri=file_uri,
+                range=types.Range(
+                    start=types.Position(line=line, character=0),
+                    end=types.Position(line=line, character=999),
+                ),
+            )]
+
+    return None
 
 
 @server.feature(types.TEXT_DOCUMENT_HOVER)
@@ -208,15 +237,18 @@ def completion(
 def references(
     ls: UniverseBasicLanguageServer, params: types.ReferenceParams
 ) -> list[types.Location] | None:
-    doc = ls.workspace.get_text_document(params.text_document.uri)
-    word = _word_at_position(doc, params.position)
+    import pathlib
+
+    doc   = ls.workspace.get_text_document(params.text_document.uri)
+    word  = _word_at_position(doc, params.position)
     if not word:
         return None
 
-    upper = word.upper()
-    source = doc.source
-    locations: list[types.Location] = []
+    upper     = word.upper()
+    locations = []
 
+    # ── Phase 1: text search in current file (existing logic, unchanged) ──────
+    source = doc.source
     for line_num, line in enumerate(source.splitlines()):
         col = 0
         line_upper = line.upper()
@@ -224,20 +256,37 @@ def references(
             idx = line_upper.find(upper, col)
             if idx == -1:
                 break
-            # Check word boundaries
             before = line[idx - 1] if idx > 0 else " "
-            after = line[idx + len(upper)] if idx + len(upper) < len(line) else " "
-            if not (before.isalnum() or before in "._$%") and not (after.isalnum() or after in "._$%"):
-                locations.append(
-                    types.Location(
-                        uri=params.text_document.uri,
-                        range=types.Range(
-                            start=types.Position(line=line_num, character=idx),
-                            end=types.Position(line=line_num, character=idx + len(upper)),
-                        ),
-                    )
-                )
+            after  = line[idx + len(upper)] if idx + len(upper) < len(line) else " "
+            if not (before.isalnum() or before in "._$%") and \
+               not (after.isalnum()  or after  in "._$%"):
+                locations.append(types.Location(
+                    uri=params.text_document.uri,
+                    range=types.Range(
+                        start=types.Position(line=line_num, character=idx),
+                        end=types.Position(line=line_num, character=idx + len(upper)),
+                    ),
+                ))
             col = idx + 1
+
+    # ── Phase 2: cross-file callers from Neo4j ────────────────────────────────
+    if ls._graph:
+        workspace_root = _get_workspace_root(ls, params.text_document.uri)
+        callers = ls._graph.find_all_callers(upper)
+        for caller in callers:
+            if caller.get("file_path"):
+                abs_path = pathlib.Path(workspace_root) / caller["file_path"]
+                file_uri = abs_path.as_uri()
+                line     = caller.get("line", 0)
+                # Avoid duplicating if already found via text search
+                if file_uri != params.text_document.uri:
+                    locations.append(types.Location(
+                        uri=file_uri,
+                        range=types.Range(
+                            start=types.Position(line=line, character=0),
+                            end=types.Position(line=line, character=999),
+                        ),
+                    ))
 
     return locations or None
 
@@ -266,3 +315,15 @@ def _word_at_position(doc: TextDocument, position: types.Position) -> str | None
         return word if word else None
     except (IndexError, AttributeError):
         return None
+    
+    
+def _get_workspace_root(ls: UniverseBasicLanguageServer, doc_uri: str) -> str:
+    """
+    Get the workspace root folder path from the LSP workspace.
+    Falls back to the directory of the current document.
+    """
+    import pathlib
+    if ls.workspace.root_path:
+        return ls.workspace.root_path
+    # Fallback: use the directory of the open document
+    return str(pathlib.Path(doc_uri.replace("file:///", "/")).parent)
